@@ -1,0 +1,147 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isClubMember(clubId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/clubs/$(clubId)/members/$(request.auth.uid));
+    }
+
+    function getClubData(clubId) {
+      return get(/databases/$(database)/documents/clubs/$(clubId)).data;
+    }
+
+    function isClubCreator(clubId) {
+      return isSignedIn() && getClubData(clubId).creatorId == request.auth.uid;
+    }
+
+    function isClubLeader(clubId) {
+      return isSignedIn() && (
+        getClubData(clubId).creatorId == request.auth.uid
+        || ('leaderUids' in getClubData(clubId) && request.auth.uid in getClubData(clubId).leaderUids)
+      );
+    }
+
+    match /users/{userId} {
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    match /invites/{inviteCode} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && request.resource.data.creatorId == request.auth.uid
+        && request.resource.data.inviteCode == inviteCode;
+      allow update: if isSignedIn()
+        && (
+          resource.data.creatorId == request.auth.uid
+          || isClubMember(resource.data.clubId)
+          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount', 'updatedAtIso', 'updatedAt'])
+        );
+      allow delete: if isSignedIn() && resource.data.creatorId == request.auth.uid;
+    }
+
+    match /clubs/{clubId} {
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+      allow get: if isSignedIn();
+
+      allow create: if isSignedIn()
+        && request.resource.data.creatorId == request.auth.uid
+        && (request.auth.uid in request.resource.data.memberUids)
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 2
+        && request.resource.data.name.size() <= 80;
+
+      allow update: if isSignedIn() && (
+        (
+          (request.auth.uid in resource.data.memberUids)
+          && request.resource.data.creatorId == resource.data.creatorId
+          && (
+            isClubLeader(clubId)
+            || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['inviteCode', 'leaderUids'])
+          )
+        )
+        ||
+        (
+          !(request.auth.uid in resource.data.memberUids)
+          && (request.auth.uid in request.resource.data.memberUids)
+          && request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberUids', 'memberCount', 'updatedAtIso', 'updatedAt'])
+        )
+      );
+
+      allow delete: if isSignedIn() && resource.data.creatorId == request.auth.uid;
+
+      match /members/{memberId} {
+        allow read: if isClubMember(clubId) || (isSignedIn() && request.auth.uid == memberId);
+
+        allow create: if isSignedIn()
+          && request.auth.uid == memberId
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.currentPage is int
+          && request.resource.data.currentPage >= 0;
+
+        allow update: if isClubMember(clubId) && (
+          (
+            request.auth.uid == memberId
+            && request.resource.data.currentPage is int
+            && request.resource.data.currentPage >= 0
+          )
+          ||
+          isClubLeader(clubId)
+          ||
+          (
+            request.resource.data.currentPage == 0
+            && request.resource.data.progressPercent == 0
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentPage', 'progressPercent', 'lastVibe', 'lastCheckinAtIso', 'lastCheckinAt', 'updatedAt'])
+          )
+        );
+
+        allow delete: if isSignedIn() && (request.auth.uid == memberId || isClubLeader(clubId));
+      }
+
+      match /checkins/{checkinId} {
+        allow read: if isClubMember(clubId);
+        allow create: if isClubMember(clubId)
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.newPage is int
+          && request.resource.data.newPage >= 0;
+        allow update: if isClubMember(clubId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions']);
+        allow delete: if isClubMember(clubId)
+          && (resource.data.uid == request.auth.uid || isClubLeader(clubId));
+      }
+
+      match /extensions/{extensionId} {
+        allow read: if isClubMember(clubId);
+        allow create: if isClubMember(clubId)
+          && request.resource.data.requestedByUid == request.auth.uid;
+        allow update: if isClubMember(clubId);
+        allow delete: if isClubMember(clubId)
+          && (resource.data.requestedByUid == request.auth.uid || isClubLeader(clubId));
+      }
+
+      match /wishlist/{bookId} {
+        allow read: if isClubMember(clubId);
+        allow create: if isClubMember(clubId)
+          && request.resource.data.addedByUid == request.auth.uid
+          && request.resource.data.title is string
+          && request.resource.data.title.size() >= 1;
+        allow update: if isClubMember(clubId);
+        allow delete: if isClubMember(clubId)
+          && (resource.data.addedByUid == request.auth.uid || isClubLeader(clubId));
+      }
+
+      match /cycles/{cycleId} {
+        allow read: if isClubMember(clubId);
+        allow create, update: if isClubMember(clubId);
+        allow delete: if isClubLeader(clubId);
+      }
+    }
+  }
+}
